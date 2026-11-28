@@ -7,9 +7,12 @@ const ANALYTICS_URL = process.env.ANALYTICS_URL || "http://localhost:3002";
 const PUBLIC_URL = process.env.PUBLIC_URL || "http://localhost:3000";
 const PROTECTION = process.env.PROTECTION || "none"; // none | timeout | breaker
 const FALLBACK = process.env.FALLBACK || "none";     // none | cache
+const CLICKS = process.env.CLICKS || "wait";         // wait | background
 
-const TIMEOUT_MS = 500; // how long we wait for links before giving up
-const CACHE_SIZE = 20;  // how many recently used links we keep a copy of
+const LINKS_TIMEOUT_MS = Number(process.env.LINKS_TIMEOUT_MS || 500); // how long we wait for links
+const CACHE_SIZE = 20;              // how many recently used links we keep a copy of
+const ANALYTICS_TIMEOUT_MS = 300;   // CLICKS=background: give up on analytics after 300 ms
+const ANALYTICS_MAX_IN_FLIGHT = 20; // CLICKS=background: at most 20 analytics calls at once
 
 const app = express();
 app.use(express.json());
@@ -17,8 +20,8 @@ app.use(express.json());
 // ---- 1. Ask the links service where a code goes ---------------------------------
 
 async function askLinks(code) {
-  // With PROTECTION=none we wait as long as links takes. Otherwise we give up after 500 ms.
-  const options = PROTECTION === "none" ? {} : { signal: AbortSignal.timeout(TIMEOUT_MS) };
+  // With PROTECTION=none we wait as long as links takes. Otherwise we give up after LINKS_TIMEOUT_MS.
+  const options = PROTECTION === "none" ? {} : { signal: AbortSignal.timeout(LINKS_TIMEOUT_MS) };
   const res = await fetch(`${LINKS_URL}/links/${encodeURIComponent(code)}`, options);
   if (res.status === 404) return null; // a correct answer ("no such link"), not a failure
   if (!res.ok) throw new Error(`links answered ${res.status}`);
@@ -44,15 +47,41 @@ function remember(code, url) {
 
 // ---- 3. Tell analytics about the click -------------------------------------------
 
-async function recordClick(code) {
+let analyticsInFlight = 0; // analytics calls running right now
+let analyticsErrors = 0;   // analytics calls that failed, timed out, or were skipped
+
+function sendClick(code, options = {}) {
+  return fetch(`${ANALYTICS_URL}/clicks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+    ...options,
+  });
+}
+
+// CLICKS=wait (Lab 1's way): the redirect waits until analytics has answered.
+async function recordClickAndWait(code) {
   try {
-    await fetch(`${ANALYTICS_URL}/clicks`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-    });
+    await sendClick(code);
   } catch (err) {
-    // a lost click count is not a reason to fail the redirect
+    analyticsErrors++; // a lost click count is not a reason to fail the redirect
+  }
+}
+
+// CLICKS=background: the redirect doesn't wait. A short timeout and a cap on calls
+// running at once (the bulkhead) stop slow analytics calls from piling up.
+async function recordClickInBackground(code) {
+  if (analyticsInFlight >= ANALYTICS_MAX_IN_FLIGHT) {
+    analyticsErrors++; // the bulkhead is full: skip this click count
+    return;
+  }
+  analyticsInFlight++;
+  try {
+    await sendClick(code, { signal: AbortSignal.timeout(ANALYTICS_TIMEOUT_MS) });
+  } catch (err) {
+    analyticsErrors++;
+  } finally {
+    analyticsInFlight--;
   }
 }
 
@@ -65,8 +94,12 @@ app.get("/admin/stats", (req, res) => {
   res.json({
     protection: PROTECTION,
     fallback: FALLBACK,
+    clicks: CLICKS,
+    linksTimeoutMs: LINKS_TIMEOUT_MS,
     breaker: PROTECTION === "breaker" ? stateOf(breaker) : "off",
     cached: cache.size,
+    analyticsInFlight,
+    analyticsErrors,
   });
 });
 
@@ -108,9 +141,14 @@ app.get("/:code", async (req, res) => {
   if (!url) return res.status(404).json({ error: "link not found" });
   if (source === "links") remember(code, url);
 
-  await recordClick(code);
+  if (CLICKS === "background") {
+    recordClickInBackground(code); // no await: the user doesn't wait for analytics
+  } else {
+    await recordClickAndWait(code);
+  }
   res.set("X-Source", source).redirect(302, url);
 });
 
 app.listen(3000, () =>
-  console.log(`[shortener] listening on port 3000 (protection: ${PROTECTION}, fallback: ${FALLBACK})`));
+  console.log(`[shortener] listening on port 3000 (protection: ${PROTECTION}, fallback: ${FALLBACK}, ` +
+    `clicks: ${CLICKS}, links timeout: ${LINKS_TIMEOUT_MS} ms)`));

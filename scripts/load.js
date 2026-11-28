@@ -1,8 +1,8 @@
-// scripts/load.js: send a steady stream of clicks and print one summary line per second.
-// Usage: node scripts/load.js [clicks per second]   (default 30). Stop with Ctrl+C.
+// scripts/load.js: send a steady stream of clicks and report once per second.
+// Run it by itself:  node scripts/load.js [clicks per second]   (stop with Ctrl+C)
+// or use startLoad() from another script, like drill.js does.
 const SHORTENER = process.env.SHORTENER_URL || "http://localhost:3000";
-const LINKS = process.env.LINKS_URL || "http://localhost:3001";
-const RATE = Number(process.argv[2] || 30);
+const LINKS_ADMIN = process.env.LINKS_ADMIN_URL || "http://localhost:3001";
 
 // Like on the real web, most clicks go to a few popular links:
 // 80% to c001-c010, 20% to the other 90 links (c011-c100).
@@ -13,30 +13,7 @@ function pickCode() {
   return `c${String(n).padStart(3, "0")}`;
 }
 
-let inFlight = 0;                                          // clicks sent but not answered yet
-let second = { ok: 0, fallback: 0, failed: 0, times: [] }; // results of the current second
-const total = { ok: 0, fallback: 0, failed: 0, worstP95: 0, mostInFlight: 0 };
-const startedAt = Date.now();
-
-// One click: ask for the redirect, but don't follow it (we only care about the 302).
-async function click() {
-  inFlight++;
-  total.mostInFlight = Math.max(total.mostInFlight, inFlight);
-  const start = Date.now();
-  let result = "failed";
-  try {
-    const res = await fetch(`${SHORTENER}/${pickCode()}`, { redirect: "manual" });
-    await res.arrayBuffer(); // read the body so the connection can be reused
-    if (res.status === 302) result = res.headers.get("x-source") === "cache" ? "fallback" : "ok";
-  } catch {
-    // connection refused or reset: counts as failed
-  }
-  inFlight--;
-  second[result]++;
-  second.times.push(Date.now() - start);
-}
-
-// 95% of the clicks this second were at least this fast.
+// 95% of these times were at least this fast.
 function p95(times) {
   if (times.length === 0) return null;
   const sorted = [...times].sort((a, b) => a - b);
@@ -52,44 +29,92 @@ async function getJson(url) {
   }
 }
 
-const pad = (value, width) => String(value).padStart(width);
-let lastLinksCalls = null;
+// Send `rate` clicks per second. Once per second, call onSecond() with that second's results.
+function startLoad({ rate = 30, onSecond }) {
+  let inFlight = 0;                                          // clicks sent but not answered yet
+  let second = { ok: 0, fallback: 0, failed: 0, times: [] }; // results of the current second
+  let lastLinksCalls = null;
 
-async function report() {
-  const done = second;
-  second = { ok: 0, fallback: 0, failed: 0, times: [] };
-  const latency = p95(done.times);
-  const flying = inFlight;
+  // One click: ask for the redirect, but don't follow it (we only care about the 302).
+  async function click() {
+    inFlight++;
+    const start = Date.now();
+    let result = "failed";
+    try {
+      const res = await fetch(`${SHORTENER}/${pickCode()}`, { redirect: "manual" });
+      await res.arrayBuffer(); // read the body so the connection can be reused
+      if (res.status === 302) result = res.headers.get("x-source") === "cache" ? "fallback" : "ok";
+    } catch {
+      // connection refused or reset: counts as failed
+    }
+    inFlight--;
+    second[result]++;
+    second.times.push(Date.now() - start);
+  }
 
-  const [stats, links] = await Promise.all([
-    getJson(`${SHORTENER}/admin/stats`),
-    getJson(`${LINKS}/admin/stats`),
-  ]);
-  const callsNow = links ? links.calls : null;
-  const callsThisSecond = callsNow !== null && lastLinksCalls !== null ? callsNow - lastLinksCalls : "?";
-  if (callsNow !== null) lastLinksCalls = callsNow;
+  async function report() {
+    const done = second;
+    second = { ok: 0, fallback: 0, failed: 0, times: [] };
+    const flying = inFlight;
 
-  total.ok += done.ok;
-  total.fallback += done.fallback;
-  total.failed += done.failed;
-  if (latency !== null) total.worstP95 = Math.max(total.worstP95, latency);
+    const [stats, links] = await Promise.all([
+      getJson(`${SHORTENER}/admin/stats`),
+      getJson(`${LINKS_ADMIN}/admin/stats`),
+    ]);
+    const callsNow = links ? links.calls : null;
+    const linksCalls = callsNow !== null && lastLinksCalls !== null ? callsNow - lastLinksCalls : null;
+    if (callsNow !== null) lastLinksCalls = callsNow;
 
-  const t = Math.round((Date.now() - startedAt) / 1000);
-  console.log(
-    `t=${pad(t, 4)}s | ok ${pad(done.ok, 3)}  fallback ${pad(done.fallback, 3)}  failed ${pad(done.failed, 3)}` +
-    ` | p95 ${pad(latency === null ? "-" : latency, 5)} ms | in flight ${pad(flying, 3)}` +
-    ` | breaker ${(stats ? stats.breaker : "?").padEnd(8)} | calls to links ${pad(callsThisSecond, 3)}`
+    onSecond({
+      ...done,
+      p95: p95(done.times),
+      inFlight: flying,
+      breaker: stats ? stats.breaker : "?",
+      linksCalls,
+    });
+  }
+
+  const timers = [setInterval(click, 1000 / rate), setInterval(report, 1000)];
+  return { stop: () => timers.forEach(clearInterval) };
+}
+
+// One summary line, for example:
+// t=  12s | ok  28  fallback   0  failed   2 | p95   410 ms | in flight  31 | breaker closed   | calls to links  30
+function formatLine(t, r) {
+  const pad = (value, width) => String(value === null ? "?" : value).padStart(width);
+  return (
+    `t=${pad(t, 4)}s | ok ${pad(r.ok, 3)}  fallback ${pad(r.fallback, 3)}  failed ${pad(r.failed, 3)}` +
+    ` | p95 ${pad(r.p95 === null ? "-" : r.p95, 5)} ms | in flight ${pad(r.inFlight, 3)}` +
+    ` | breaker ${r.breaker.padEnd(8)} | calls to links ${pad(r.linksCalls, 3)}`
   );
 }
 
-console.log(`Sending ${RATE} clicks per second to ${SHORTENER}. Press Ctrl+C to stop.`);
-setInterval(click, 1000 / RATE);
-setInterval(report, 1000);
+module.exports = { startLoad, formatLine, p95, getJson };
 
-process.on("SIGINT", () => {
-  const seconds = Math.round((Date.now() - startedAt) / 1000);
-  console.log(`\n--- Summary over ${seconds} s ---`);
-  console.log(`ok ${total.ok}  fallback ${total.fallback}  failed ${total.failed}`);
-  console.log(`worst p95: ${total.worstP95} ms   most in flight: ${total.mostInFlight}`);
-  process.exit(0);
-});
+// Run by itself: print one line per second, and a summary on Ctrl+C (like in Lab 1).
+if (require.main === module) {
+  const rate = Number(process.argv[2] || 30);
+  const startedAt = Date.now();
+  const total = { ok: 0, fallback: 0, failed: 0, worstP95: 0, mostInFlight: 0 };
+
+  console.log(`Sending ${rate} clicks per second to ${SHORTENER}. Press Ctrl+C to stop.`);
+  startLoad({
+    rate,
+    onSecond: (r) => {
+      total.ok += r.ok;
+      total.fallback += r.fallback;
+      total.failed += r.failed;
+      if (r.p95 !== null) total.worstP95 = Math.max(total.worstP95, r.p95);
+      total.mostInFlight = Math.max(total.mostInFlight, r.inFlight);
+      console.log(formatLine(Math.round((Date.now() - startedAt) / 1000), r));
+    },
+  });
+
+  process.on("SIGINT", () => {
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
+    console.log(`\n--- Summary over ${seconds} s ---`);
+    console.log(`ok ${total.ok}  fallback ${total.fallback}  failed ${total.failed}`);
+    console.log(`worst p95: ${total.worstP95} ms   most in flight: ${total.mostInFlight}`);
+    process.exit(0);
+  });
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "name": "links",
+    "listen": "0.0.0.0:8666",
+    "upstream": "links:3000",
+    "enabled": true
+  },
+  {
+    "name": "analytics",
+    "listen": "0.0.0.0:8667",
+    "upstream": "analytics:3000",
+    "enabled": true
+  }
+]

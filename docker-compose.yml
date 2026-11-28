@@ -3,8 +3,6 @@ services:
     build: .
     command: node src/links.js
     init: true
-    ports:
-      - "9231:3000"
     volumes:
       - ./src:/app/src
 
@@ -15,21 +13,35 @@ services:
     volumes:
       - ./src:/app/src
 
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    ports:
+      - "8474:8474"
+    volumes:
+      - ./toxiproxy:/config
+    depends_on:
+      - links
+      - analytics
+
   shortener:
     build: .
     command: node src/shortener.js
     init: true
     ports:
-      - "8231:3000"
+      - "8232:3000"
     environment:
-      LINKS_URL: http://links:3000
-      ANALYTICS_URL: http://analytics:3000
-      PUBLIC_URL: http://localhost:8231
-      PROTECTION: ${PROTECTION:-none}
-      FALLBACK: ${FALLBACK:-none}
+      LINKS_URL: http://toxiproxy:8666         # calls to links go through Toxiproxy
+      ANALYTICS_URL: http://toxiproxy:8667     # calls to analytics go through Toxiproxy
+      LINKS_ADMIN_URL: http://links:3000       # direct, for the call counter in load.js
+      TOXIPROXY_URL: http://toxiproxy:8474     # Toxiproxy's control API, for drill.js
+      PUBLIC_URL: http://localhost:8232
+      PROTECTION: ${PROTECTION:-breaker}
+      FALLBACK: ${FALLBACK:-cache}
+      CLICKS: ${CLICKS:-wait}
+      LINKS_TIMEOUT_MS: ${LINKS_TIMEOUT_MS:-500}
     volumes:
       - ./src:/app/src
       - ./scripts:/app/scripts
     depends_on:
-      - links
-      - analytics
+      - toxiproxy
