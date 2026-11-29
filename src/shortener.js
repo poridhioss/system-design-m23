@@ -1,6 +1,7 @@
 // src/shortener.js: the only service users talk to. Creates short links and redirects.
 const express = require("express");
 const { createBreaker, stateOf } = require("./breaker");
+const { registry, redirects, redirectSeconds, breakerOpen } = require("./metrics");
 
 const LINKS_URL = process.env.LINKS_URL || "http://localhost:3001";
 const ANALYTICS_URL = process.env.ANALYTICS_URL || "http://localhost:3002";
@@ -103,6 +104,12 @@ app.get("/admin/stats", (req, res) => {
   });
 });
 
+// The numbers for Prometheus. It reads this page every 5 seconds.
+app.get("/metrics", async (req, res) => {
+  breakerOpen.set(PROTECTION === "breaker" && stateOf(breaker) !== "closed" ? 1 : 0);
+  res.type(registry.contentType).send(await registry.metrics());
+});
+
 // Create a short link.
 app.post("/links", async (req, res) => {
   const { url } = req.body || {};
@@ -124,6 +131,11 @@ app.post("/links", async (req, res) => {
 // Follow a short link.
 app.get("/:code", async (req, res) => {
   const { code } = req.params;
+  const stopTimer = redirectSeconds.startTimer();
+  const measure = (result) => { // count this redirect and record how long it took
+    redirects.inc({ result });
+    stopTimer();
+  };
   let url;
   let source = "links";
 
@@ -132,13 +144,17 @@ app.get("/:code", async (req, res) => {
   } catch (err) {
     // links was too slow, failed, or the breaker refused the call
     if (FALLBACK !== "cache" || !cache.has(code)) {
+      measure("failed");
       return res.status(503).json({ error: "links is unavailable, try again soon" });
     }
     url = cache.get(code);
     source = "cache";
   }
 
-  if (!url) return res.status(404).json({ error: "link not found" });
+  if (!url) {
+    measure("not_found");
+    return res.status(404).json({ error: "link not found" });
+  }
   if (source === "links") remember(code, url);
 
   if (CLICKS === "background") {
@@ -146,6 +162,7 @@ app.get("/:code", async (req, res) => {
   } else {
     await recordClickAndWait(code);
   }
+  measure(source === "cache" ? "fallback" : "ok");
   res.set("X-Source", source).redirect(302, url);
 });
 

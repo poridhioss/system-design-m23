@@ -1,7 +1,7 @@
 services:
   links:
     build: .
-    command: node src/links.js
+    command: node src/${LINKS_FILE:-links.js}  # which version of links runs
     init: true
     volumes:
       - ./src:/app/src
@@ -29,19 +29,44 @@ services:
     command: node src/shortener.js
     init: true
     ports:
-      - "8232:3000"
+      - "8233:3000"
     environment:
       LINKS_URL: http://toxiproxy:8666         # calls to links go through Toxiproxy
       ANALYTICS_URL: http://toxiproxy:8667     # calls to analytics go through Toxiproxy
       LINKS_ADMIN_URL: http://links:3000       # direct, for the call counter in load.js
       TOXIPROXY_URL: http://toxiproxy:8474     # Toxiproxy's control API, for drill.js
-      PUBLIC_URL: http://localhost:8232
+      PUBLIC_URL: http://localhost:8233
       PROTECTION: ${PROTECTION:-breaker}
       FALLBACK: ${FALLBACK:-cache}
-      CLICKS: ${CLICKS:-wait}
-      LINKS_TIMEOUT_MS: ${LINKS_TIMEOUT_MS:-500}
+      CLICKS: ${CLICKS:-background}
+      LINKS_TIMEOUT_MS: ${LINKS_TIMEOUT_MS:-100}
     volumes:
       - ./src:/app/src
       - ./scripts:/app/scripts
     depends_on:
       - toxiproxy
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    ports:
+      - "9233:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - shortener
+
+  grafana:
+    image: grafana/grafana:12.4.15
+    ports:
+      - "3233:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"         # no login needed
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/shortener-dashboard.json
+    volumes:
+      - ./observability/grafana/datasource.yml:/etc/grafana/provisioning/datasources/datasource.yml:ro
+      - ./observability/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./observability/grafana/shortener-dashboard.json:/var/lib/grafana/dashboards/shortener-dashboard.json:ro
+    depends_on:
+      - prometheus

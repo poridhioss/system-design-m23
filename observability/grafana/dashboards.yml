@@ -1,0 +1,7 @@
+# observability/grafana/dashboards.yml: load every dashboard file from this folder
+apiVersion: 1
+providers:
+  - name: dashboards
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

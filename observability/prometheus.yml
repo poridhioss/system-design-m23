@@ -1,0 +1,8 @@
+# observability/prometheus.yml: read the shortener's /metrics page every 5 seconds
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: shortener
+    static_configs:
+      - targets: ["shortener:3000"]
