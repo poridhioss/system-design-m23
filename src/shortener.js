@@ -166,6 +166,20 @@ app.get("/:code", async (req, res) => {
   res.set("X-Source", source).redirect(302, url);
 });
 
-app.listen(3000, () =>
+// Warm-up: the very first call to links is slow (new connection, code loading for the
+// first time) and can take longer than the 100 ms timeout. Make that call ourselves,
+// with no timeout, so no user's click pays for it.
+async function warmUp() {
+  try {
+    await fetch(`${LINKS_URL}/links/c001`);
+    console.log("[shortener] warm-up call to links done");
+  } catch (err) {
+    console.log(`[shortener] warm-up call to links failed: ${err.message}`);
+  }
+}
+
+app.listen(3000, () => {
   console.log(`[shortener] listening on port 3000 (protection: ${PROTECTION}, fallback: ${FALLBACK}, ` +
-    `clicks: ${CLICKS}, links timeout: ${LINKS_TIMEOUT_MS} ms)`));
+    `clicks: ${CLICKS}, links timeout: ${LINKS_TIMEOUT_MS} ms)`);
+  setTimeout(warmUp, 1000); // give links and Toxiproxy a second to start
+});
