@@ -1,39 +1,36 @@
-# system-design-m23 — Lab 3 complete
+# system-design-m23 — Lab 4 complete
 
-Finished code for **Module 23, Lab 3: Postmortem Write-Up**, as it stands at the end of the lab
-(after the rollback: `links` runs v1 again).
-
-Later labs start from this branch:
+Finished code for **Module 23, Lab 4: Integration: Resilience Pack**, the module's graduation lab,
+with an example finished `resilience-pack/` that passes every check.
 
 ```bash
-git clone -b lab-03-complete --single-branch https://github.com/poridhioss/system-design-m23.git
+git clone -b lab-04-complete --single-branch https://github.com/poridhioss/system-design-m23.git
 ```
 
 ## What's inside
 
 ```text
-├── .env                        # shortener settings + LINKS_FILE (which version of links runs)
-├── docker-compose.yml          # shortener (8233), Toxiproxy (8474), Prometheus (9233), Grafana (3233), links, analytics
-├── observability/
-│   ├── prometheus.yml          # scrape shortener:3000/metrics every 5 s
-│   └── grafana/                # data source, dashboard provider, ready-made dashboard
+├── .env                            # PROTECTION, FALLBACK, CLICKS, LINKS_FILE
+├── docker-compose.yml              # shortener (8234), Toxiproxy (8474), Prometheus (9234), Grafana (3234), links, analytics
+├── observability/                  # Prometheus config, Grafana data source and dashboard
 ├── src/
-│   ├── metrics.js              # redirects_total, redirect_duration_seconds, breaker_open
-│   ├── shortener.js            # measures every redirect, serves /metrics
-│   └── links.js, analytics.js, breaker.js
+│   ├── shortener.js                # loads resilience-pack/circuit-breaker-config.js
+│   ├── breaker.js                  # opossum, configured from the pack
+│   └── links.js, analytics.js, metrics.js
 ├── scripts/
-│   ├── load.js, drill.js       # from Lab 2
-│   ├── note.sh                 # adds a UTC-stamped line to incident-log.md
-│   └── incident.sh             # the teammate's deploy of links v2 (the incident)
-├── incident-log.md             # incident log template
-└── postmortem.md               # postmortem template
+│   ├── load.js, drill.js           # traffic and chaos drills (Lab 2)
+│   ├── note.sh, incident.sh        # incident tools (Lab 3)
+│   └── check-pack.js               # checks the pack and runs two live drills
+└── resilience-pack/
+    ├── circuit-breaker-config.js   # every setting with the reason for its value
+    ├── chaos-runbook.md            # preconditions, abort conditions, steps, undo, results
+    ├── postmortem.md               # the Lab 3 incident, blameless, with owned action items
+    └── reflection.md
 ```
 
 ## Run it
 
 ```bash
 docker compose up -d --build
-docker compose exec -d shortener node scripts/load.js     # background traffic
-# Grafana: http://<vm-ip>:3233 (no login)
-./scripts/incident.sh > deploy.log 2>&1 &                 # start the incident
+docker compose exec shortener node scripts/check-pack.js
 ```

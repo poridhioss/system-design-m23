@@ -10,7 +10,8 @@ const PROTECTION = process.env.PROTECTION || "none"; // none | timeout | breaker
 const FALLBACK = process.env.FALLBACK || "none";     // none | cache
 const CLICKS = process.env.CLICKS || "wait";         // wait | background
 
-const LINKS_TIMEOUT_MS = Number(process.env.LINKS_TIMEOUT_MS || 500); // how long we wait for links
+const breakerConfig = require("../resilience-pack/circuit-breaker-config");
+const LINKS_TIMEOUT_MS = breakerConfig.timeoutMs; // how long we wait for links
 const CACHE_SIZE = 20;              // how many recently used links we keep a copy of
 const ANALYTICS_TIMEOUT_MS = 300;   // CLICKS=background: give up on analytics after 300 ms
 const ANALYTICS_MAX_IN_FLIGHT = 20; // CLICKS=background: at most 20 analytics calls at once
@@ -29,7 +30,7 @@ async function askLinks(code) {
   return (await res.json()).url;
 }
 
-const breaker = createBreaker(askLinks, "links");
+const breaker = createBreaker(askLinks, "links", breakerConfig);
 
 function lookup(code) {
   if (PROTECTION === "breaker") return breaker.fire(code); // goes through the breaker
@@ -101,6 +102,7 @@ app.get("/admin/stats", (req, res) => {
     cached: cache.size,
     analyticsInFlight,
     analyticsErrors,
+    breakerConfig, // the settings loaded from the resilience pack
   });
 });
 

@@ -1,17 +1,19 @@
 // src/breaker.js: wraps a function in a circuit breaker and logs every state change
 const CircuitBreaker = require("opossum");
 
-function createBreaker(action, name) {
+// `config` comes from resilience-pack/circuit-breaker-config.js
+function createBreaker(action, name, config) {
   const breaker = new CircuitBreaker(action, {
-    timeout: false,               // off here: the action already gives up after 500 ms
-    volumeThreshold: 10,          // judge only after at least 10 calls...
-    errorThresholdPercentage: 50, // ...then open if more than 50% of them failed
-    rollingCountTimeout: 10000,   // "recent calls" means the last 10 seconds
-    resetTimeout: 10000,          // once open, wait 10 s before letting a test call through
+    timeout: false, // off here: the action already has its own timeout (config.timeoutMs)
+    volumeThreshold: config.volumeThreshold,
+    errorThresholdPercentage: config.errorThresholdPercentage,
+    rollingCountTimeout: config.rollingCountTimeoutMs,
+    resetTimeout: config.resetTimeoutMs,
   });
+  const pause = config.resetTimeoutMs / 1000;
 
   breaker.on("open", () =>
-    console.log(`[breaker] OPEN: calls to ${name} are failing, refusing calls for 10 s`));
+    console.log(`[breaker] OPEN: calls to ${name} are failing, refusing calls for ${pause} s`));
   breaker.on("halfOpen", () =>
     console.log(`[breaker] HALF-OPEN: letting one test call through to ${name}`));
   breaker.on("close", () =>

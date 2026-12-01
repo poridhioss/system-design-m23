@@ -29,27 +29,27 @@ services:
     command: node src/shortener.js
     init: true
     ports:
-      - "8233:3000"
+      - "8234:3000"
     environment:
       LINKS_URL: http://toxiproxy:8666         # calls to links go through Toxiproxy
       ANALYTICS_URL: http://toxiproxy:8667     # calls to analytics go through Toxiproxy
       LINKS_ADMIN_URL: http://links:3000       # direct, for the call counter in load.js
       TOXIPROXY_URL: http://toxiproxy:8474     # Toxiproxy's control API, for drill.js
-      PUBLIC_URL: http://localhost:8233
+      PUBLIC_URL: http://localhost:8234
       PROTECTION: ${PROTECTION:-breaker}
       FALLBACK: ${FALLBACK:-cache}
       CLICKS: ${CLICKS:-background}
-      LINKS_TIMEOUT_MS: ${LINKS_TIMEOUT_MS:-100}
     volumes:
       - ./src:/app/src
       - ./scripts:/app/scripts
+      - ./resilience-pack:/app/resilience-pack   # the breaker config lives here
     depends_on:
       - toxiproxy
 
   prometheus:
     image: prom/prometheus:v3.15.1
     ports:
-      - "9233:9090"
+      - "9234:9090"
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     depends_on:
@@ -58,7 +58,7 @@ services:
   grafana:
     image: grafana/grafana:12.4.15
     ports:
-      - "3233:3000"
+      - "3234:3000"
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"         # no login needed
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
